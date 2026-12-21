@@ -43,5 +43,5 @@ jobs:
         run: pytest -q
         env:
           TEST_DATABASE_URL: postgresql://elp_runtime:integration-runtime-password@localhost:5432/lifecycle
-      - run: pip-audit
+      - run: pip-audit --skip-editable
       - run: docker build --tag engineering-lifecycle-platform:ci .
