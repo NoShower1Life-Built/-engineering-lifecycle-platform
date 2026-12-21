@@ -109,7 +109,7 @@ class Store:
                 ).fetchone()
                 if (
                     existing is None
-                    or existing["run_id"] != event["run_id"]
+                    or str(existing["run_id"]) != str(event["run_id"])
                     or existing["event_type"] != "tinyd.state_changed"
                     or existing["payload"] != event
                 ):
