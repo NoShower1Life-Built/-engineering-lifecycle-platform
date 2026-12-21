@@ -2,48 +2,39 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
-from app.domain import validate_spec
-from app.schemas import RunCreate, TinyDEvent, WorkflowCreate
-from app.security import require_nexus_identity, require_tinyd_webhook
-from app.store import Store
-from app.tinyd import TinyDClient, TinyDUnavailable
+from app.domain import deterministic_run_id, validate_submission_size, validate_task_graph
+from app.schemas import ExecutionSubmission
+from app.security import NexusPrincipal, require_nexus_identity
+from app.tinyd import TinyDClient, TinyDResponseError, TinyDUnavailable
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    store = Store(
-        settings.database_url,
-        settings.database_pool_min_size,
-        settings.database_pool_max_size,
-    )
-    store.open()
-    client = TinyDClient(
-        settings.tinyd_base_url,
-        settings.tinyd_token.get_secret_value(),
-        settings.tinyd_timeout_seconds,
-    )
-    app.state.store = store
+    client = TinyDClient(settings.tinyd_base_url, settings.tinyd_timeout_seconds)
     app.state.tinyd = client
     try:
         yield
     finally:
         await client.close()
-        store.close()
 
 
 app = FastAPI(
     title="Engineering Lifecycle Platform",
     version="4.1.0",
-    description="Tenant-scoped lifecycle control plane; execution is delegated to TinyD.",
+    description="Nexus-authenticated engineering lifecycle gateway delegating canonical execution to TinyD.",
     lifespan=lifespan,
 )
-Tenant = Annotated[UUID, Depends(require_nexus_identity)]
+Principal = Annotated[NexusPrincipal, Depends(require_nexus_identity)]
+
+
+def _raise_tinyd_error(exc: TinyDResponseError) -> None:
+    code = exc.status_code if exc.status_code < 500 else 502
+    raise HTTPException(status_code=code, detail=exc.detail) from exc
 
 
 @app.get("/health/live", include_in_schema=False)
@@ -52,99 +43,136 @@ def live() -> dict[str, str]:
 
 
 @app.get("/health/ready", include_in_schema=False)
-def ready(request: Request) -> JSONResponse:
+async def ready(request: Request) -> JSONResponse:
     try:
-        request.app.state.store.ready()
-    except Exception:
-        return JSONResponse(status_code=503, content={"status": "not_ready"})
-    return JSONResponse(content={"status": "ready"})
+        health = await request.app.state.tinyd.health()
+    except (TinyDUnavailable, TinyDResponseError):
+        return JSONResponse(status_code=503, content={"status": "not_ready", "dependency": "tinyd"})
+    if health.get("status") != "ok" or health.get("persistence") != "postgres":
+        return JSONResponse(status_code=503, content={"status": "not_ready", "dependency": "tinyd"})
+    return JSONResponse(content={"status": "ready", "execution_authority": "tinyd"})
 
 
-@app.post("/v1/workflows", status_code=status.HTTP_201_CREATED)
-def create_workflow(body: WorkflowCreate, request: Request, tenant: Tenant) -> dict[str, Any]:
-    try:
-        spec = validate_spec(body.spec, get_settings().max_spec_bytes)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return request.app.state.store.create_workflow(tenant, body.name, spec)
-
-
-@app.post("/v1/workflows/{workflow_id}/runs", status_code=status.HTTP_202_ACCEPTED)
-async def create_run(
-    workflow_id: UUID,
-    body: RunCreate,
+@app.post("/v1/executions", status_code=status.HTTP_202_ACCEPTED)
+async def submit_execution(
+    body: ExecutionSubmission,
     request: Request,
-    tenant: Tenant,
+    principal: Principal,
 ) -> dict[str, Any]:
     try:
-        validate_spec(body.inputs or {"_": None}, get_settings().max_spec_bytes)
+        validate_task_graph(body)
+        validate_submission_size(body, get_settings().max_request_bytes)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    try:
-        run, created, workflow_spec = await run_in_threadpool(
-            request.app.state.store.create_or_get_run,
-            tenant,
-            workflow_id,
-            body.idempotency_key,
-            body.inputs,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="workflow not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    payload = {
-        "run_id": str(run["id"]),
-        "tenant_id": str(tenant),
-        "workflow_id": str(workflow_id),
-        "spec": workflow_spec,
-        "inputs": body.inputs,
-        "idempotency_key": body.idempotency_key,
-    }
+    run_id = deterministic_run_id(principal.tenant_id, body.idempotency_key)
+    payload = {"request_payload": body.payload}
     try:
-        receipt = await request.app.state.tinyd.submit_run(payload, body.idempotency_key)
+        journal_receipt = await request.app.state.tinyd.submit_execution(
+            principal, body.workflow, payload, body.idempotency_key
+        )
+    except TinyDResponseError as exc:
+        _raise_tinyd_error(exc)
+    except TinyDUnavailable as exc:
+        raise HTTPException(status_code=503, detail="TinyD is unavailable") from exc
+
+    try:
+        plan_receipt = await request.app.state.tinyd.submit_plan(
+            principal,
+            str(run_id),
+            body.workflow,
+            [task.model_dump(mode="json") for task in body.tasks],
+        )
+    except TinyDResponseError as exc:
+        raise HTTPException(
+            status_code=exc.status_code if exc.status_code < 500 else 502,
+            detail={
+                "message": "TinyD journaled the execution request but did not accept the task plan",
+                "run_id": str(run_id),
+                "event_id": journal_receipt.get("event_id"),
+                "retry_with_same_idempotency_key": True,
+                "tinyd_detail": exc.detail,
+            },
+        ) from exc
     except TinyDUnavailable as exc:
         raise HTTPException(
             status_code=503,
             detail={
-                "message": "TinyD submission was not confirmed; retry with the same idempotency key",
-                "run_id": str(run["id"]),
+                "message": "TinyD plan submission was not confirmed; retry with the same idempotency key",
+                "run_id": str(run_id),
+                "event_id": journal_receipt.get("event_id"),
             },
             headers={"Retry-After": "2"},
         ) from exc
-    return {"run": run, "created": created, "tinyd_receipt": receipt}
+
+    if journal_receipt.get("persistence") != "canonical_journal":
+        raise HTTPException(status_code=503, detail="TinyD did not confirm canonical PostgreSQL journal persistence")
+    if plan_receipt.get("persistence") != "postgres_task_store":
+        raise HTTPException(status_code=503, detail="TinyD did not confirm PostgreSQL task-store persistence")
+    return {
+        "status": "accepted",
+        "tenant_id": principal.tenant_id,
+        "run_id": str(run_id),
+        "event_id": journal_receipt.get("event_id"),
+        "idempotent": journal_receipt.get("idempotent", False),
+        "task_count": plan_receipt.get("task_count"),
+        "task_order": plan_receipt.get("task_order", []),
+        "persistence": "tinyd_canonical_journal_and_postgres_task_store",
+    }
 
 
-@app.get("/v1/runs/{run_id}")
-def get_run(run_id: UUID, request: Request, tenant: Tenant) -> dict[str, Any]:
-    run = request.app.state.store.get_run(tenant, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="run not found")
-    return run
-
-
-@app.post("/v1/webhooks/tinyd/events", status_code=status.HTTP_202_ACCEPTED)
-def receive_tinyd_event(
-    body: TinyDEvent,
-    request: Request,
-    _authorized: Annotated[None, Depends(require_tinyd_webhook)],
-) -> Response:
+@app.get("/v1/executions/{run_id}")
+async def get_execution(run_id: UUID, request: Request, principal: Principal) -> dict[str, Any]:
     try:
-        inserted = request.app.state.store.append_tinyd_event(
-            body.tenant_id,
-            {
-                "event_id": body.event_id,
-                "run_id": str(body.run_id),
-                "state": body.state,
-                "occurred_at": body.occurred_at,
-                "payload": body.payload,
-            },
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="run not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return JSONResponse(status_code=202, content={"accepted": True, "duplicate": not inserted})
+        return await request.app.state.tinyd.replay(principal, str(run_id))
+    except TinyDResponseError as exc:
+        _raise_tinyd_error(exc)
+    except TinyDUnavailable as exc:
+        raise HTTPException(status_code=503, detail="TinyD is unavailable") from exc
+
+
+@app.get("/v1/executions/{run_id}/tasks/{task_id}")
+async def get_execution_task(
+    run_id: UUID, task_id: UUID, request: Request, principal: Principal
+) -> dict[str, Any]:
+    try:
+        return await request.app.state.tinyd.get_task(principal, str(run_id), str(task_id))
+    except TinyDResponseError as exc:
+        _raise_tinyd_error(exc)
+    except TinyDUnavailable as exc:
+        raise HTTPException(status_code=503, detail="TinyD is unavailable") from exc
+
+
+@app.post("/v1/executions/{run_id}/verify")
+async def verify_execution(run_id: UUID, request: Request, principal: Principal) -> dict[str, Any]:
+    try:
+        return await request.app.state.tinyd.verify(principal, str(run_id))
+    except TinyDResponseError as exc:
+        _raise_tinyd_error(exc)
+    except TinyDUnavailable as exc:
+        raise HTTPException(status_code=503, detail="TinyD is unavailable") from exc
+
+
+@app.get("/v1/executions/{run_id}/verification")
+async def get_execution_verification(
+    run_id: UUID, request: Request, principal: Principal
+) -> dict[str, Any]:
+    try:
+        return await request.app.state.tinyd.verification(principal, str(run_id))
+    except TinyDResponseError as exc:
+        _raise_tinyd_error(exc)
+    except TinyDUnavailable as exc:
+        raise HTTPException(status_code=503, detail="TinyD is unavailable") from exc
+
+
+@app.get("/v1/events")
+async def get_events(request: Request, principal: Principal) -> dict[str, Any]:
+    try:
+        return await request.app.state.tinyd.events(principal)
+    except TinyDResponseError as exc:
+        _raise_tinyd_error(exc)
+    except TinyDUnavailable as exc:
+        raise HTTPException(status_code=503, detail="TinyD is unavailable") from exc
 
 
 @app.exception_handler(Exception)

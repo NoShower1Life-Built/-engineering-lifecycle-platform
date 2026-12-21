@@ -1,84 +1,88 @@
 # Engineering Lifecycle Platform v4.1
 
-A tenant-scoped lifecycle control plane. It stores workflow definitions and a durable run/event projection in PostgreSQL, delegates execution to TinyD, accepts authenticated TinyD lifecycle events, and exposes a small HTTP API for Nexus AI to call. It intentionally does not implement an execution worker, scheduler, independent ledger, tenant identity provider, or HotBlock runtime.
+A thin, tenant-aware engineering lifecycle gateway between Nexus AI and TinyD. It accepts a trusted Nexus principal, mints the short-lived `nexus-service` JWT required by TinyD, writes execution intent to TinyD's canonical journal, and submits a validated task DAG to TinyD's PostgreSQL task store. Reads, replay, and verification are delegated back to TinyD.
 
-## Ownership boundaries
+This service deliberately owns **no execution scheduler, worker, run ledger, task store, event journal, or second PostgreSQL database**. TinyD remains the only execution authority and canonical event/task persistence owner.
 
-- **TinyD:** deterministic execution and run orchestration.
-- **PostgreSQL:** authoritative lifecycle metadata, tenant-scoped run projection, and append-only event history.
-- **Nexus AI:** user authentication, tenant authorization, and trusted identity forwarding.
-- **HotBlock:** operational projection/interface; it does not schedule or execute work.
+## Authority boundaries
 
-The API trusts `X-Tenant-ID` only when the caller also presents the private `NEXUS_INTERNAL_TOKEN`. Do not expose this service directly to untrusted clients. The API does not authenticate end users or decide tenant membership.
+- **Nexus AI:** user authentication, tenant authorization, and trusted principal forwarding.
+- **Engineering Lifecycle Platform:** validates the incoming request, derives a stable run ID from tenant plus idempotency key, and delegates through TinyD's supported service-token contract.
+- **TinyD:** canonical event journal, execution plans, task state, workers, replay, and verification.
+- **PostgreSQL:** the authoritative persistence used by TinyD.
+- **HotBlock:** an operational projection/interface; it does not schedule or execute work.
 
-## Runtime requirements
+The gateway trusts `X-Tenant-ID` and `X-Principal-Subject` only when the caller also presents the private `NEXUS_INTERNAL_TOKEN`. It does not authenticate end users or decide tenant membership. Do not expose this service directly to untrusted clients.
 
-- Docker Engine and Docker Compose v2
-- A reachable TinyD API implementing `POST /v1/runs` with `Idempotency-Key`
-- A TinyD event callback configured to call `POST /v1/webhooks/tinyd/events`
-- Internal secrets supplied through environment variables
+## TinyD compatibility contract
+
+The gateway uses the actual TinyD API contract:
+
+- `POST /v1/executions` to append an idempotent workflow request to the canonical journal.
+- `POST /v1/execution-plans` to persist the task DAG in the canonical task store.
+- `GET /v1/execution-plans/{run_id}/replay` for the current projection.
+- `GET /v1/execution-plans/{run_id}/tasks/{task_id}` for task state.
+- `POST /v1/execution-plans/{run_id}/verify` and `GET /v1/execution-plans/{run_id}/verification` for verification evidence.
+- `GET /v1/events` for tenant-scoped journal events.
+
+The gateway signs a short-lived HS256 service JWT with `TINYD_NEXUS_SERVICE_SECRET`: issuer and subject `nexus-service`, audience `tinyd-api`, verified tenant ID, delegated subject, and the `events:read`, `executions:read`, and `executions:write` scopes. The service secret must match TinyD's `TINYD_NEXUS_SERVICE_SECRET` and remain distinct from both the Nexus-to-gateway token and TinyD's user-auth signing secret.
 
 ## Start
 
+Requirements: Docker Engine, Docker Compose v2, and a reachable TinyD API running with `TINYD_ENV=production`, PostgreSQL persistence, tenant RLS qualification, and a configured `TINYD_NEXUS_SERVICE_SECRET`.
+
 ```sh
 cp .env.example .env
-# Replace every example secret and set TINYD_BASE_URL/TINYD_TOKEN.
+# Set distinct random secrets and the reachable TinyD API URL.
 docker compose up --build
 ```
 
-Use URL-safe hexadecimal secrets for the database passwords because Compose embeds them in PostgreSQL connection URLs. Generate them with `openssl rand -hex 32`. Compose starts PostgreSQL, applies versioned migrations with the administrative database URL, then starts the API using the restricted `elp_runtime` role. The database volume is persistent. For an existing volume, changing `ELP_RUNTIME_PASSWORD` in `.env` does not rotate the database role password; rotate it explicitly with an administrative SQL session and update the application secret together.
+For local Docker Desktop, `host.docker.internal` normally resolves to the host. On Linux, connect the API container to the Docker network containing TinyD and set `TINYD_BASE_URL` to the TinyD service name. This Compose file starts only the gateway; it does not create another database or TinyD worker.
 
-API documentation is available at `http://localhost:8080/docs` when the service is running. Liveness is `/health/live`; readiness checks PostgreSQL at `/health/ready`.
+## Gateway API
 
-## API contract
-
-Every Nexus AI request requires:
+Nexus AI must send:
 
 ```http
 Authorization: Bearer <NEXUS_INTERNAL_TOKEN>
-X-Tenant-ID: <tenant UUID>
+X-Tenant-ID: <logical tenant ID>
+X-Principal-Subject: <verified principal subject>
 ```
 
-- `POST /v1/workflows` — persist a workflow name and JSON specification.
-- `POST /v1/workflows/{workflow_id}/runs` — create or recover an idempotent run request and submit it to TinyD.
-- `GET /v1/runs/{run_id}` — retrieve the tenant-scoped run projection.
-- `POST /v1/webhooks/tinyd/events` — accept an authenticated TinyD state event.
+- `POST /v1/executions` — submit a workflow request and task DAG. Requires `workflow`, `idempotency_key`, `tasks`, and optional `payload`.
+- `GET /v1/executions/{run_id}` — retrieve TinyD's replay projection.
+- `GET /v1/executions/{run_id}/tasks/{task_id}` — retrieve task state.
+- `POST /v1/executions/{run_id}/verify` — create/retrieve verification evidence.
+- `GET /v1/executions/{run_id}/verification` — retrieve persisted evidence.
+- `GET /v1/events` — retrieve tenant-scoped canonical journal events.
 
-TinyD submission failures return `503` and the run ID. Retry with the same idempotency key and identical workflow/input data. The platform does not claim that a timed-out submission failed: TinyD may have accepted it, so the idempotency key is mandatory for safe retry.
-
-TinyD webhook events use a distinct bearer secret and this JSON shape:
+Each task input must identify a registered TinyD handler, for example:
 
 ```json
 {
-  "event_id": "tinyd-event-unique-id",
-  "tenant_id": "00000000-0000-0000-0000-000000000001",
-  "run_id": "00000000-0000-0000-0000-000000000002",
-  "state": "running",
-  "occurred_at": "2026-12-21T12:00:00Z",
-  "payload": {}
+  "workflow": "repository-validation",
+  "idempotency_key": "repo-validation-2026-001",
+  "payload": {"repository": "owner/repository", "revision": "<commit-sha>"},
+  "tasks": [
+    {
+      "task_id": "00000000-0000-0000-0000-000000000001",
+      "dependencies": [],
+      "input": {"handler": "json.sha256", "payload": {"value": {"revision": "<commit-sha>"}}},
+      "max_attempts": 3
+    }
+  ]
 }
 ```
 
-Supported state progression is `dispatch_pending → queued → running → succeeded|failed|cancelled`. Terminal states cannot transition. Duplicate source event IDs are idempotently ignored; reusing an event ID with different event data is rejected.
+The gateway derives a deterministic run UUID from the authenticated tenant and idempotency key. If the journal append succeeds but plan submission is ambiguous, the response includes the run ID and event ID; retry with the same idempotency key and identical request. TinyD's journal and plan idempotency prevent duplicate execution plans.
 
-## Tenant isolation
+## Health and qualification
 
-The migration enables and forces PostgreSQL row-level security on `workflows`, `runs`, and `run_events`. Every store transaction sets `app.tenant_id` transaction-locally. The runtime role is created as `NOSUPERUSER`, `NOBYPASSRLS`, and is not the table owner. The migration role and runtime role are separate. Never run the API with the migration/admin database credentials.
+- `/health/live` reports that the gateway process is alive.
+- `/health/ready` calls TinyD `/health` and returns ready only when TinyD reports PostgreSQL persistence.
 
-## Development and verification
+Unit tests verify deterministic run identity, task-DAG validation, and the exact TinyD service-JWT signing contract. The CI integration job checks out a pinned TinyD commit, starts a real PostgreSQL database, applies TinyD's schema/RLS migrations, starts the real TinyD API and worker under the restricted runtime role, and verifies an actual task execution, replay, and evidence round-trip. A passing CI run qualifies that pinned contract, not an arbitrary future TinyD revision or production deployment.
 
-```sh
-python -m pip install -e ".[dev]"
-ruff check .
-pytest -q
-```
+## Explicit scope limits
 
-PostgreSQL integration tests run only when `TEST_DATABASE_URL` is set and use a real PostgreSQL database. CI provisions PostgreSQL, creates the restricted runtime role, applies migrations, and runs the isolation/privilege test using that role.
-
-## Scope and qualification limits
-
-- This increment implements the API and persistence core. It does not include the previously discussed Nx/Next.js dashboard, Kubernetes, Terraform, service mesh, or gVisor deployment.
-- No worker or polling scheduler is included. TinyD remains the only execution authority.
-- The webhook bearer secret is a shared service credential. Deploy behind private networking and rotate it; per-event signatures and key rotation remain follow-on hardening.
-- The initial schema migration is forward-only. Schema changes require a new numbered migration; do not edit an already-applied migration.
-- No production deployment, external TinyD contract compatibility, or observed PostgreSQL/RLS CI result is claimed until the workflow runs and passes against the real target contracts.
+This increment is the executable API gateway and integration contract. It does not include a frontend dashboard, Kubernetes/Terraform deployment, service mesh, or gVisor session provisioning. Those require separate specifications and release gates. It does not duplicate TinyD's scheduler, ledger, or task store.

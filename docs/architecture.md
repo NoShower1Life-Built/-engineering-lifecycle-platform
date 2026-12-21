@@ -1,32 +1,9 @@
-# Architecture and operational contract
+# Architecture and authority model
 
-## Authority model
+Nexus AI owns product identity, user authentication, and tenant authorization. This gateway trusts tenant and principal headers only from the authenticated Nexus-to-gateway service channel. It exchanges that trusted principal for a short-lived `nexus-service` JWT accepted by TinyD.
 
-1. Nexus AI authenticates users and authorizes tenant membership.
-2. The internal gateway token authenticates Nexus AI to this service; the tenant header is trusted only after that token is checked.
-3. PostgreSQL owns workflow metadata, tenant-scoped run projections, and append-only lifecycle event records.
-4. TinyD owns execution and scheduling. This service submits an idempotent command and consumes TinyD lifecycle events.
-5. HotBlock reads operational projections. It does not write a second ledger or schedule work.
+TinyD owns the canonical journal, execution plans, task state, worker scheduling, replay, and verification. PostgreSQL is the authoritative persistence used by TinyD. The gateway does not create a second run ledger, task store, event journal, worker, or scheduler. HotBlock remains a projection/interface and delegates execution to TinyD.
 
-## Transaction boundaries
+A submission performs two ordered TinyD calls: append an idempotent workflow execution event, then persist the deterministic task plan. The run UUID is derived from the authenticated tenant ID and idempotency key. If the second call is ambiguous, retry the same request and key; TinyD's journal and plan idempotency are the recovery mechanism.
 
-- Each database operation runs in a transaction with `app.tenant_id` set transaction-locally.
-- PostgreSQL RLS is enabled and forced for each tenant-bearing table.
-- The runtime role is distinct from the migration role and does not own the tables, have superuser privileges, or bypass RLS.
-- Run request and initial event persistence are atomic.
-- TinyD submission happens after the database transaction. A transport timeout is ambiguous; clients must retry the same idempotency key. The service does not report an ambiguous delivery as a confirmed failure.
-- TinyD webhook event insertion and run projection update are atomic. Duplicate event identifiers are accepted only when their event data matches exactly.
-
-## Run state machine
-
-`dispatch_pending → queued → running → succeeded | failed | cancelled`
-
-A run cannot leave a terminal state. The transition validator is shared by the webhook projection path and unit tests.
-
-## External contract assumptions
-
-TinyD must support `POST /v1/runs`, accept the `Idempotency-Key` header, and deliver authenticated event callbacks with stable event IDs. These assumptions are not certified against a live TinyD deployment by this repository alone.
-
-## Explicit non-goals in this increment
-
-No worker, polling scheduler, alternate event ledger, tenant identity provider, dashboard frontend, Kubernetes deployment, Terraform module, service mesh, or gVisor runtime is included. These require separate specifications and qualification rather than nominal scaffolding.
+The gateway signs a short-lived HS256 token with the shared `TINYD_NEXUS_SERVICE_SECRET`. Claims follow TinyD's service-token contract: `iss=sub=nexus-service`, `aud=tinyd-api`, tenant ID, delegated subject, `iat`, `nbf`, `exp` no more than five minutes after issue, and the restricted execution/event scopes.

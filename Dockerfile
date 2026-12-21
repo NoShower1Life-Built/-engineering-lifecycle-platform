@@ -4,7 +4,6 @@ WORKDIR /srv/elp
 RUN groupadd --system app && useradd --system --gid app --home-dir /srv/elp app
 COPY pyproject.toml ./
 COPY app ./app
-COPY migrations ./migrations
 RUN pip install --no-cache-dir .
 USER app
 EXPOSE 8080
