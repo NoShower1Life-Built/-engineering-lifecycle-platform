@@ -81,7 +81,9 @@ The gateway derives a deterministic run UUID from the authenticated tenant and i
 - `/health/live` reports that the gateway process is alive.
 - `/health/ready` calls TinyD `/health` and returns ready only when TinyD reports PostgreSQL persistence.
 
-Unit tests verify deterministic run identity, task-DAG validation, and the exact TinyD service-JWT signing contract. The CI integration job checks out a pinned TinyD commit, starts a real PostgreSQL database, applies TinyD's schema/RLS migrations, starts the real TinyD API and worker under the restricted runtime role, and verifies an actual task execution, replay, and evidence round-trip. A passing CI run qualifies that pinned contract, not an arbitrary future TinyD revision or production deployment.
+Unit tests verify deterministic run identity, task-DAG validation, and the exact TinyD service-JWT signing contract. The regular CI workflow runs lint, unit tests, dependency audit, and Docker build. The separate manual **TinyD Integration Qualification** workflow checks out a pinned TinyD commit, starts a real PostgreSQL database, applies TinyD's schema/RLS migrations, starts the real TinyD API and worker under the restricted runtime role, and verifies an actual task execution, replay, and evidence round-trip.
+
+Because TinyD is private, add a repository secret named `TINYD_REPO_READ_TOKEN` to this repository. It must be a fine-grained token with **Contents: Read** access to `NoShower1Life-Built/TinyD`. Secrets configured only in the Nexus AI repository are not automatically available to this repository's workflows. After adding the secret, run **Actions → TinyD Integration Qualification → Run workflow**. A passing run qualifies the pinned TinyD commit, not an arbitrary future revision or production deployment.
 
 ## Explicit scope limits
 
