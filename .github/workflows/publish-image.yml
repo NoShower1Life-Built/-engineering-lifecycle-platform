@@ -11,7 +11,7 @@ permissions:
 jobs:
   publish:
     env:
-      IMAGE: ghcr.io/noshower1life-built/-engineering-lifecycle-platform
+      IMAGE: ghcr.io/noshower1life-built/engineering-lifecycle-platform
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
