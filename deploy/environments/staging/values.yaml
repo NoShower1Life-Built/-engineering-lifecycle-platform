@@ -1,0 +1,9 @@
+replicaCount: 2
+image:
+  repository: ghcr.io/noshower1life-built/engineering-lifecycle-platform
+  digest: ""
+config:
+  tinydBaseUrl: ""
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: 500m, memory: 512Mi}

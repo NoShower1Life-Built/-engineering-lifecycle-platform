@@ -1,0 +1,30 @@
+name: GitOps Validation
+on:
+  pull_request:
+    paths: ["deploy/**", ".github/workflows/gitops-validate.yml"]
+  push:
+    branches: [main, "feature/**"]
+    paths: ["deploy/**", ".github/workflows/gitops-validate.yml"]
+permissions:
+  contents: read
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - name: Lint and render all environments
+        shell: bash
+        run: |
+          set -euo pipefail
+          for env in dev staging production; do
+            values="deploy/environments/$env/values.yaml"
+            helm lint deploy/helm/elp -f "$values" \
+              --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+              --set config.tinydBaseUrl=https://tinyd.example.invalid
+            helm template elp deploy/helm/elp -n "elp-$env" -f "$values" \
+              --set image.digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+              --set config.tinydBaseUrl=https://tinyd.example.invalid >/dev/null
+          done
