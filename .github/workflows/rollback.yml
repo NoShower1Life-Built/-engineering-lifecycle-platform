@@ -41,6 +41,19 @@ jobs:
           }
           CURRENT="$(yq -r '.image.digest' "$VALUES")"
           [[ "$CURRENT" != "$IMAGE_DIGEST" ]] || { echo "Environment already uses this digest."; exit 1; }
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.9.2
+      - name: Verify published image signature
+        env:
+          IMAGE: ghcr.io/noshower1life-built/engineering-lifecycle-platform
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          CERTIFICATE_IDENTITY: https://github.com/NoShower1Life-Built/-engineering-lifecycle-platform/.github/workflows/publish-image.yml@refs/heads/main
+          OIDC_ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          cosign verify \
+            --certificate-identity "$CERTIFICATE_IDENTITY" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            "$IMAGE@$IMAGE_DIGEST" >/dev/null
       - name: Restore prior desired-state digest
         uses: mikefarah/yq@v4.45.1
         env:
