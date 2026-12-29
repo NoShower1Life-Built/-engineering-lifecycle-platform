@@ -51,7 +51,7 @@ jobs:
       - name: Open rollback pull request
         uses: peter-evans/create-pull-request@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITOPS_PR_TOKEN }}
           branch: gitops/rollback-${{ inputs.target }}-${{ github.run_id }}
           delete-branch: true
           commit-message: "gitops(${{ inputs.target }}): rollback to ${{ inputs.image_digest }}"
