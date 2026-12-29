@@ -61,7 +61,7 @@ jobs:
       - name: Open dev GitOps pull request
         uses: peter-evans/create-pull-request@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITOPS_PR_TOKEN }}
           branch: gitops/dev-${{ github.event.workflow_run.head_sha }}
           delete-branch: true
           commit-message: "gitops(dev): deploy ${{ github.event.workflow_run.head_sha }}"
