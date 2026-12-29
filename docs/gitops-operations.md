@@ -13,7 +13,7 @@
 ## Required GitHub configuration
 
 1. Keep the default branch named main and the existing CI workflow named exactly CI.
-2. Allow Actions to write packages and create pull requests.
+2. Add a fine-grained repository secret named `GITOPS_PR_TOKEN` with Contents: Read and write and Pull requests: Read and write. The workflows use this token to create GitOps PRs and trigger required PR checks; the default `GITHUB_TOKEN` does not trigger downstream workflows for PRs it creates. Also allow Actions to write packages for image publication.
 3. Ensure GHCR is pullable by Kubernetes nodes. For private packages, configure imagePullSecrets in each target namespace; alternatively make the package public.
 4. Create GitHub Environments named staging and production. Configure required reviewers on production and optionally staging. These gates run before promotion PR creation.
 5. Protect main with required CI and GitOps Validation checks and require review for GitOps PRs.
