@@ -10,6 +10,8 @@ permissions:
   pull-requests: write
 jobs:
   publish:
+    env:
+      IMAGE: ghcr.io/noshower1life-built/-engineering-lifecycle-platform
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -32,14 +34,14 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.event.workflow_run.head_sha }}
+          tags: ${{ env.IMAGE }}:${{ github.event.workflow_run.head_sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
       - name: Scan image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           format: table
           severity: CRITICAL,HIGH
           exit-code: "1"
@@ -47,7 +49,7 @@ jobs:
         uses: sigstore/cosign-installer@v3.9.2
       - name: Sign immutable image digest
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
+          IMAGE: ${{ env.IMAGE }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "$IMAGE@$DIGEST"
       - name: Update dev desired-state digest
@@ -68,10 +70,9 @@ jobs:
             Automated GitOps image update after successful CI.
 
             - Source commit: ${{ github.event.workflow_run.head_sha }}
-            - Image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+            - Image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
             - Trivy scan: passed
             - Cosign keyless signature: created
 
             Merge this desired-state PR. ArgoCD reconciles after merge.
           base: main
-          labels: deployment,gitops
