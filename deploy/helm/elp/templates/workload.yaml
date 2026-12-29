@@ -13,6 +13,10 @@ spec:
       labels: {app.kubernetes.io/name: elp-gateway, app.kubernetes.io/instance: elp}
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
