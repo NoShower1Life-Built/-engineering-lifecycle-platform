@@ -14,7 +14,7 @@
 
 1. Keep the default branch named main and the existing CI workflow named exactly CI.
 2. Add a fine-grained repository secret named `GITOPS_PR_TOKEN` with Contents: Read and write and Pull requests: Read and write. The workflows use this token to create GitOps PRs and trigger required PR checks; the default `GITHUB_TOKEN` does not trigger downstream workflows for PRs it creates. Also allow Actions to write packages for image publication.
-3. Ensure GHCR is pullable by Kubernetes nodes. For private packages, configure imagePullSecrets in each target namespace; alternatively make the package public.
+3. Ensure GHCR is pullable by Kubernetes nodes. For private packages, create a read-only registry pull secret in each target namespace and set `imagePullSecrets` in that environment's values file to the secret name; alternatively make the package public.
 4. Create GitHub Environments named staging and production. Configure required reviewers on production and optionally staging. These gates run before promotion PR creation.
 5. Protect main with required CI and GitOps Validation checks and require review for GitOps PRs.
 
@@ -28,7 +28,7 @@ Before applying the root Application:
 
 1. Set config.tinydBaseUrl in all three environment values files to the real TinyD API URL reachable from the cluster.
 2. Run CI on main and merge the generated dev image update PR.
-3. Create a Kubernetes Secret named elp-runtime in each namespace elp-dev, elp-staging, and elp-production. Required keys:
+3. Create the target namespaces before creating their runtime secrets:\n\n   ```sh\n   kubectl create namespace elp-dev --dry-run=client -o yaml | kubectl apply -f -\n   kubectl create namespace elp-staging --dry-run=client -o yaml | kubectl apply -f -\n   kubectl create namespace elp-production --dry-run=client -o yaml | kubectl apply -f -\n   ```\n\n   Then create a Kubernetes Secret named `elp-runtime` in each namespace using your secret manager. Required keys:
    - NEXUS_INTERNAL_TOKEN: trusted Nexus-to-gateway credential, at least 32 bytes.
    - TINYD_NEXUS_SERVICE_SECRET: gateway-to-TinyD service JWT secret, at least 32 bytes and distinct from the Nexus token.
    Use an external secret manager where available. Never commit secret values.
