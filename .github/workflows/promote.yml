@@ -59,8 +59,7 @@ jobs:
             Environment approval is enforced by the GitHub Environment gate.
 
             - Target: ${{ inputs.target }}
-            - Immutable image: ghcr.io/${{ github.repository }}@${{ inputs.image_digest }}
+            - Immutable image: ghcr.io/noshower1life-built/engineering-lifecycle-platform@${{ inputs.image_digest }}
 
             Review and merge this desired-state PR. ArgoCD reconciles after merge.
           base: main
-          labels: deployment,gitops
