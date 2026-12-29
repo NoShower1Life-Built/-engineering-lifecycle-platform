@@ -60,8 +60,7 @@ jobs:
             Rollback request for the GitOps-managed environment.
 
             - Target: ${{ inputs.target }}
-            - Restore immutable image: ghcr.io/${{ github.repository }}@${{ inputs.image_digest }}
+            - Restore immutable image: ghcr.io/noshower1life-built/engineering-lifecycle-platform@${{ inputs.image_digest }}
 
             Review and merge this desired-state PR. ArgoCD reconciles after merge.
           base: main
-          labels: rollback,gitops
