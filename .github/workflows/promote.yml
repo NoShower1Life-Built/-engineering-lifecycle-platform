@@ -1,0 +1,66 @@
+name: Promote GitOps Release
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Environment to promote into
+        type: choice
+        required: true
+        options: [staging, production]
+      image_digest:
+        description: Exact sha256 digest currently recorded in the preceding environment
+        type: string
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  promote:
+    environment: ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: mikefarah/yq@v4.45.1
+        with:
+          cmd: yq --version
+      - name: Validate promotion digest
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Invalid immutable digest"; exit 1; }
+          if [[ "$TARGET" == "staging" ]]; then SOURCE="dev"; else SOURCE="staging"; fi
+          SOURCE_DIGEST="$(yq -r '.image.digest' "deploy/environments/$SOURCE/values.yaml")"
+          [[ "$SOURCE_DIGEST" == "$IMAGE_DIGEST" ]] || {
+            echo "Digest must match current $SOURCE digest ($SOURCE_DIGEST)."
+            exit 1
+          }
+      - name: Update target environment values
+        uses: mikefarah/yq@v4.45.1
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          TARGET: ${{ inputs.target }}
+        with:
+          cmd: yq -i '.image.digest = strenv(IMAGE_DIGEST)' "deploy/environments/${TARGET}/values.yaml"
+      - name: Open promotion pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: gitops/promote-${{ inputs.target }}-${{ github.run_id }}
+          delete-branch: true
+          commit-message: "gitops(${{ inputs.target }}): promote ${{ inputs.image_digest }}"
+          title: "Promote ${{ inputs.image_digest }} to ${{ inputs.target }}"
+          body: |
+            Environment approval is enforced by the GitHub Environment gate.
+
+            - Target: ${{ inputs.target }}
+            - Immutable image: ghcr.io/${{ github.repository }}@${{ inputs.image_digest }}
+
+            Review and merge this desired-state PR. ArgoCD reconciles after merge.
+          base: main
+          labels: deployment,gitops

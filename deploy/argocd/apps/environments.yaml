@@ -1,0 +1,44 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: elp-dev, namespace: argocd}
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/NoShower1Life-Built/-engineering-lifecycle-platform.git
+    targetRevision: main
+    path: deploy/helm/elp
+    helm: {releaseName: elp, valueFiles: ["../../environments/dev/values.yaml"]}
+  destination: {server: https://kubernetes.default.svc, namespace: elp-dev}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, PruneLast=true, ApplyOutOfSyncOnly=true]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: elp-staging, namespace: argocd}
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/NoShower1Life-Built/-engineering-lifecycle-platform.git
+    targetRevision: main
+    path: deploy/helm/elp
+    helm: {releaseName: elp, valueFiles: ["../../environments/staging/values.yaml"]}
+  destination: {server: https://kubernetes.default.svc, namespace: elp-staging}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, PruneLast=true, ApplyOutOfSyncOnly=true]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: elp-production, namespace: argocd}
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/NoShower1Life-Built/-engineering-lifecycle-platform.git
+    targetRevision: main
+    path: deploy/helm/elp
+    helm: {releaseName: elp, valueFiles: ["../../environments/production/values.yaml"]}
+  destination: {server: https://kubernetes.default.svc, namespace: elp-production}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true, PruneLast=true, ApplyOutOfSyncOnly=true]

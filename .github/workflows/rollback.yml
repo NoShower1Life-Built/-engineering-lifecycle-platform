@@ -1,0 +1,67 @@
+name: Roll Back GitOps Release
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Environment to roll back
+        type: choice
+        required: true
+        options: [dev, staging, production]
+      image_digest:
+        description: Previously deployed immutable sha256 digest
+        type: string
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  rollback:
+    environment: ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: mikefarah/yq@v4.45.1
+        with:
+          cmd: yq --version
+      - name: Validate historical rollback digest
+        env:
+          TARGET: ${{ inputs.target }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Invalid immutable digest"; exit 1; }
+          VALUES="deploy/environments/$TARGET/values.yaml"
+          git log -p --format= -- "$VALUES" | grep -F -- "$IMAGE_DIGEST" >/dev/null || {
+            echo "Digest not found in this environment's Git history."
+            exit 1
+          }
+          CURRENT="$(yq -r '.image.digest' "$VALUES")"
+          [[ "$CURRENT" != "$IMAGE_DIGEST" ]] || { echo "Environment already uses this digest."; exit 1; }
+      - name: Restore prior desired-state digest
+        uses: mikefarah/yq@v4.45.1
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          TARGET: ${{ inputs.target }}
+        with:
+          cmd: yq -i '.image.digest = strenv(IMAGE_DIGEST)' "deploy/environments/${TARGET}/values.yaml"
+      - name: Open rollback pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: gitops/rollback-${{ inputs.target }}-${{ github.run_id }}
+          delete-branch: true
+          commit-message: "gitops(${{ inputs.target }}): rollback to ${{ inputs.image_digest }}"
+          title: "Rollback ${{ inputs.target }} to ${{ inputs.image_digest }}"
+          body: |
+            Rollback request for the GitOps-managed environment.
+
+            - Target: ${{ inputs.target }}
+            - Restore immutable image: ghcr.io/${{ github.repository }}@${{ inputs.image_digest }}
+
+            Review and merge this desired-state PR. ArgoCD reconciles after merge.
+          base: main
+          labels: rollback,gitops
