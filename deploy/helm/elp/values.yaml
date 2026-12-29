@@ -1,4 +1,5 @@
 replicaCount: 2
+imagePullSecrets: []
 image:
   repository: ghcr.io/noshower1life-built/engineering-lifecycle-platform
   digest: ""
