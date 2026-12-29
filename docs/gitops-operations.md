@@ -28,7 +28,15 @@ Before applying the root Application:
 
 1. Set config.tinydBaseUrl in all three environment values files to the real TinyD API URL reachable from the cluster.
 2. Run CI on main and merge the generated dev image update PR.
-3. Create the target namespaces before creating their runtime secrets:\n\n   ```sh\n   kubectl create namespace elp-dev --dry-run=client -o yaml | kubectl apply -f -\n   kubectl create namespace elp-staging --dry-run=client -o yaml | kubectl apply -f -\n   kubectl create namespace elp-production --dry-run=client -o yaml | kubectl apply -f -\n   ```\n\n   Then create a Kubernetes Secret named `elp-runtime` in each namespace using your secret manager. Required keys:
+3. Create the target namespaces before creating their runtime secrets:
+
+   ```sh
+   kubectl create namespace elp-dev --dry-run=client -o yaml | kubectl apply -f -
+   kubectl create namespace elp-staging --dry-run=client -o yaml | kubectl apply -f -
+   kubectl create namespace elp-production --dry-run=client -o yaml | kubectl apply -f -
+   ```
+
+   Then create a Kubernetes Secret named `elp-runtime` in each namespace using your secret manager. Required keys:
    - NEXUS_INTERNAL_TOKEN: trusted Nexus-to-gateway credential, at least 32 bytes.
    - TINYD_NEXUS_SERVICE_SECRET: gateway-to-TinyD service JWT secret, at least 32 bytes and distinct from the Nexus token.
    Use an external secret manager where available. Never commit secret values.
